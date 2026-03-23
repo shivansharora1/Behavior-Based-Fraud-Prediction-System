@@ -1,0 +1,162 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <title>Behavioural Capture — Registration/Login Demo</title>
+  <style>
+    body { font-family: Arial, sans-serif; padding: 20px; }
+    .box { max-width:700px; margin: auto; }
+    input, select, textarea, button { width: 100%; padding:8px; margin:6px 0; }
+    #log { height:200px; overflow:auto; background:#f5f5f5; padding:8px; border-radius:6px; }
+    .small { width:48%; display:inline-block; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h2>Registration / Login — Behaviour Capture Demo</h2>
+    <p>Enter username & password, choose action (Register or Login). Behavioural keystrokes and mouse moves are captured for profiling.</p>
+
+    <input id="username" placeholder="Username"/>
+    <input id="password" type="password" placeholder="Password (demo only)"/>
+    <select id="action">
+      <option value="register">Register</option>
+      <option value="login">Login</option>
+    </select>
+
+    <input id="name" placeholder="Full name (optional)"/>
+    <input id="email" placeholder="Email (optional)"/>
+    <textarea id="about" rows="4" placeholder="Tell us about yourself... (optional)"></textarea>
+
+    <button id="submit">Submit</button>
+
+    <div id="otp_section" style="display:none;">
+      <h4>OTP required</h4>
+      <p>Enter the OTP sent to your phone/email (for demo the OTP is returned by API).</p>
+      <input id="otp_input" placeholder="Enter OTP"/>
+      <button id="verify_otp">Verify OTP</button>
+      <div id="otp_result"></div>
+    </div>
+
+    <h3>Event log</h3>
+    <div id="log"></div>
+  </div>
+
+<script>
+const ingestUrl = "http://localhost:8000/ingest";
+const sessionCompleteUrl = "http://localhost:8000/session_complete";
+const verifyOtpUrl = "http://localhost:8000/verify_otp";
+
+const sessionId = "sess_" + Math.random().toString(36).slice(2,10);
+const usernameEl = document.getElementById('username');
+const passwordEl = document.getElementById('password');
+
+function log(text){ let el=document.getElementById('log'); el.innerHTML = (new Date()).toLocaleTimeString() + " — " + text + "<br/>" + el.innerHTML; }
+
+async function sendEvent(eventType, payload){
+  const evt = {
+    session_id: sessionId,
+    user_id: usernameEl.value || null,
+    event_type: eventType,
+    timestamp: Date.now()/1000.0,
+    payload: payload
+  };
+  // append to local log and send to backend
+  log(JSON.stringify(evt).slice(0,200));
+  try{
+    await fetch(ingestUrl, {
+      method: "POST",
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify(evt)
+    });
+  } catch(e) {
+    log("Failed to send event: " + e);
+  }
+}
+
+// capture keystrokes
+document.addEventListener('keydown', (e) => {
+  const payload = { key: e.key, code: e.code, isPaste: (e.ctrlKey && e.key==='v') || (e.metaKey && e.key==='v') };
+  sendEvent('keystroke', payload);
+});
+
+// capture mouse moves (sampled)
+let lastMouseTs = 0;
+document.addEventListener('mousemove', (e) => {
+  const now = Date.now();
+  if(now - lastMouseTs < 50) return;
+  lastMouseTs = now;
+  sendEvent('mousemove', {x: e.clientX, y: e.clientY});
+});
+
+document.addEventListener('click', (e) => {
+  sendEvent('click', {x: e.clientX, y: e.clientY, button: e.button});
+});
+
+// on final submit: send a submit event then tell backend to process the session
+document.getElementById('submit').addEventListener('click', async () => {
+  // send a small submit event first
+  const payload = {
+    name: document.getElementById('name').value,
+    email: document.getElementById('email').value,
+    about: document.getElementById('about').value,
+    action: document.getElementById('action').value
+  };
+  await sendEvent('submit', payload);
+
+  // call session_complete endpoint with username/password/action
+  const body = {
+    session_id: sessionId,
+    username: document.getElementById('username').value,
+    password: document.getElementById('password').value,
+    action: document.getElementById('action').value
+  };
+
+  try{
+    const resp = await fetch(sessionCompleteUrl, {
+      method: "POST",
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify(body)
+    });
+    const j = await resp.json();
+    log("session_complete response: " + JSON.stringify(j));
+    if(j.status === "require_otp"){
+      document.getElementById('otp_section').style.display = 'block';
+      // show OTP demo code (for demonstration only)
+      document.getElementById('otp_result').innerText = "Demo OTP: " + (j.otp_demo_code || "unknown");
+    } else if(j.status === "ok"){
+      alert("Login successful (behaviour matched). Distance: " + (j.distance || 0));
+    } else if(j.status === "registered"){
+      alert("Registration complete for " + j.username);
+    } else {
+      alert("Response: " + JSON.stringify(j));
+    }
+  } catch(e){
+    log("Error in session_complete: " + e);
+  }
+});
+
+// verify OTP button
+document.getElementById('verify_otp').addEventListener('click', async () => {
+  const code = document.getElementById('otp_input').value;
+  const username = document.getElementById('username').value;
+  const resp = await fetch(verifyOtpUrl, {
+    method: "POST",
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({username: username, code: code})
+  });
+  if(resp.ok){
+    const j = await resp.json();
+    log("OTP verify response: " + JSON.stringify(j));
+    if(j.status === "ok"){
+      alert("OTP verified — login successful");
+      document.getElementById('otp_section').style.display = 'none';
+    }
+  } else {
+    const j = await resp.json();
+    log("OTP verify failed: " + JSON.stringify(j));
+    alert("OTP verify failed: " + (j.detail || "unknown"));
+  }
+});
+</script>
+</body>
+</html>
